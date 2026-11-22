@@ -42,8 +42,12 @@ export async function openDmChannel(userId: string): Promise<{ ok: true; id: str
   }
 }
 
-/** Post a message. Mentions are switched off, so a draft can never ping @everyone by accident. */
-export async function postToDiscord(channelId: string, content: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+/** Post a message. Mentions are switched off, so a draft can never ping @everyone by accident. `suppressEmbeds` hides link previews. */
+export async function postToDiscord(
+  channelId: string,
+  content: string,
+  opts: { suppressEmbeds?: boolean } = {},
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const token = process.env.DISCORD_BOT_TOKEN
   if (!token) return { ok: false, error: 'DISCORD_BOT_TOKEN is not set.' }
   if (!/^\d{5,25}$/.test(channelId)) return { ok: false, error: 'Invalid channel id.' }
@@ -53,39 +57,7 @@ export async function postToDiscord(channelId: string, content: string): Promise
       const res = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
         method: 'POST',
         headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-        signal: AbortSignal.timeout(10000),
-      })
-      if (res.status === 429 && attempt === 0) {
-        const j = await res.json().catch(() => ({}))
-        await new Promise((r) => setTimeout(r, Math.min(5000, Math.ceil((Number(j.retry_after) || 1) * 1000))))
-        continue
-      }
-      const j = await res.json().catch(() => ({}))
-      if (!res.ok) return { ok: false, error: `Discord ${res.status}: ${j.message ?? 'error'}` }
-      return { ok: true, id: String(j.id) }
-    }
-    return { ok: false, error: 'Discord rate limit.' }
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Network error' }
-  }
-}
-
-/** Post one embed (the morning message). Same guards as postToDiscord. `description` is Discord markdown, up to 4000 characters. */
-export async function postEmbedToDiscord(
-  channelId: string,
-  embed: { description: string; color?: number },
-): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
-  const token = process.env.DISCORD_BOT_TOKEN
-  if (!token) return { ok: false, error: 'DISCORD_BOT_TOKEN is not set.' }
-  if (!/^\d{5,25}$/.test(channelId)) return { ok: false, error: 'Invalid channel id.' }
-  if (!embed.description.trim() || embed.description.length > 4000) return { ok: false, error: 'The message must be 1 to 4000 characters.' }
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const res = await fetch(`https://discord.com/api/v10/channels/${channelId}/messages`, {
-        method: 'POST',
-        headers: { Authorization: `Bot ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ embeds: [{ description: embed.description, color: embed.color ?? 0x5fbf7f }], allowed_mentions: { parse: [] } }),
+        body: JSON.stringify({ content, allowed_mentions: { parse: [] }, ...(opts.suppressEmbeds ? { flags: 4 } : {}) }),
         signal: AbortSignal.timeout(10000),
       })
       if (res.status === 429 && attempt === 0) {
