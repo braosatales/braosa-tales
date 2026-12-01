@@ -16,7 +16,8 @@ const ACTIONS: Action[] = ['draft', 'edit', 'approve', 'unapprove', 'request_cha
  *  unapprove        back to draft
  *  request_changes  `note` = what to change; back to draft; the bridge redrafts
  *  skip             nothing goes out for this post, not even the fixed text
- *  unskip           back to draft (only while it's not past its send time's expiry)
+ *  unskip           back to draft. After-session posts and announcements can be revived even after they expired
+ *                   (expiry restarts: 24h to approve). The 3-day and 24h reminders can't: they'd be stale once the session started.
  * Only posts that haven't gone out can change.
  */
 export async function PATCH(req: Request, { params }: P) {
@@ -40,8 +41,10 @@ export async function PATCH(req: Request, { params }: P) {
   if (!from.includes(cur.status)) {
     return NextResponse.json({ error: cur.status === 'skipped' ? 'This post was skipped. Unskip it first.' : 'This post has already gone out, or was cancelled.' }, { status: 409 })
   }
-  if (action === 'unskip' && cur.expires_at && new Date(cur.expires_at) < new Date()) {
-    return NextResponse.json({ error: 'Too late: this post has expired.' }, { status: 409 })
+  const expired = !!cur.expires_at && new Date(cur.expires_at) < new Date()
+  const revivable = cur.kind === 'post_session' || cur.kind === 'announcement'
+  if (action === 'unskip' && expired && !revivable) {
+    return NextResponse.json({ error: 'Too late: this reminder is for a session that has already started.' }, { status: 409 })
   }
 
   const now = new Date().toISOString()
@@ -82,7 +85,8 @@ export async function PATCH(req: Request, { params }: P) {
       Object.assign(update, { status: 'skipped', approved_at: null, approved_by: null, last_error: 'Skipped by João.' })
       break
     case 'unskip':
-      Object.assign(update, toDraft, { last_error: null })
+      // Restart the expiry clock, or the next cron run would skip it again straight away.
+      Object.assign(update, toDraft, { last_error: null }, expired ? { expires_at: new Date(Date.now() + 86400000).toISOString() } : {})
       break
   }
 
