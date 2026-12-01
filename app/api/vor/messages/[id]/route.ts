@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server'
 import { createServerSupabase } from '@/lib/supabase-server'
+import { sendDueDiscordMessages } from '@/lib/discord-queue'
 import { MAX_POST_LENGTH, vorUnauthorized } from '@/lib/vor-api'
 
 export const dynamic = 'force-dynamic'
+// send_now posts to Discord inside the request: don't let it be cut off mid-send.
+export const maxDuration = 60
 
 type P = { params: { id: string } }
-type Action = 'draft' | 'edit' | 'approve' | 'unapprove' | 'request_changes' | 'skip' | 'unskip'
-const ACTIONS: Action[] = ['draft', 'edit', 'approve', 'unapprove', 'request_changes', 'skip', 'unskip']
+type Action = 'draft' | 'edit' | 'approve' | 'unapprove' | 'request_changes' | 'skip' | 'unskip' | 'send_now'
+const ACTIONS: Action[] = ['draft', 'edit', 'approve', 'unapprove', 'request_changes', 'skip', 'unskip', 'send_now']
 
 /**
  * PATCH { action, content?, note? }
@@ -18,6 +21,7 @@ const ACTIONS: Action[] = ['draft', 'edit', 'approve', 'unapprove', 'request_cha
  *  skip             nothing goes out for this post, not even the fixed text
  *  unskip           back to draft. After-session posts and announcements can be revived even after they expired
  *                   (expiry restarts: 24h to approve). The 3-day and 24h reminders can't: they'd be stale once the session started.
+ *  send_now         after-session posts only: approves the text and posts it right away, without waiting for the cron
  * Only posts that haven't gone out can change.
  */
 export async function PATCH(req: Request, { params }: P) {
@@ -47,6 +51,10 @@ export async function PATCH(req: Request, { params }: P) {
     return NextResponse.json({ error: 'Too late: this reminder is for a session that has already started.' }, { status: 409 })
   }
 
+  if (action === 'send_now' && cur.kind !== 'post_session') {
+    return NextResponse.json({ error: 'Only after-session posts can be sent now.' }, { status: 400 })
+  }
+
   const now = new Date().toISOString()
   const update: Record<string, unknown> = { updated_at: now }
   const toDraft = { status: 'draft', approved_at: null, approved_by: null }
@@ -69,8 +77,11 @@ export async function PATCH(req: Request, { params }: P) {
       Object.assign(update, toDraft)
       break
     case 'approve':
+    case 'send_now':
       if (!text) return NextResponse.json({ error: 'Write the post before approving it.' }, { status: 400 })
       Object.assign(update, { status: 'approved', approved_at: now, approved_by: process.env.VOR_OWNER_USER_ID || null, change_request: null })
+      // An open post can be past its expiry before the cron has skipped it; sending now must not trip on that.
+      if (action === 'send_now' && expired) update.expires_at = new Date(Date.now() + 86400000).toISOString()
       break
     case 'unapprove':
       Object.assign(update, toDraft)
@@ -93,8 +104,15 @@ export async function PATCH(req: Request, { params }: P) {
   const { data, error } = await db.from('discord_messages').update(update).eq('id', params.id).eq('status', cur.status).select().maybeSingle()
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   if (!data) return NextResponse.json({ error: 'It changed meanwhile (maybe it just went out). Refresh.' }, { status: 409 })
-  await recordFeedback(db, cur, action, text, b.note)
-  return NextResponse.json(data)
+  await recordFeedback(db, cur, action === 'send_now' ? 'approve' : action, text, b.note)
+  if (action !== 'send_now') return NextResponse.json(data)
+
+  const run = await sendDueDiscordMessages(params.id)
+  const { data: after, error: ae } = await db.from('discord_messages').select().eq('id', params.id).maybeSingle()
+  if (after?.status === 'sent') return NextResponse.json(after)
+  const why = after?.last_error ?? ('error' in run ? run.error : null) ?? ae?.message ?? 'It may still be going out.'
+  const next = after?.status === 'approved' ? ' It stays approved, so Vôr will try again.' : ''
+  return NextResponse.json({ error: `Not confirmed as sent: ${why}${next} Refresh before trying again.` }, { status: 502 })
 }
 
 /**

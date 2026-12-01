@@ -23,18 +23,18 @@ const MAX_ATTEMPTS = 3
  *  - post_session / announcement without approval → waits; skipped once expired
  * Each row is claimed (status 'sending') before posting, so two runs never double-post.
  */
-export async function sendDueDiscordMessages() {
+export async function sendDueDiscordMessages(onlyId?: string) {
   const db = createServerSupabase()
   const now = new Date()
-  const { data, error } = await db
+  let query = db
     .from('discord_messages')
     .select(
       'id, kind, status, channel_id, send_at, expires_at, draft_content, attempts, campaign:campaigns(title, discord_channel_id, discord_templates), session:campaign_sessions(session_number, starts_at)'
     )
     .in('status', ['draft', 'approved'])
-    .lte('send_at', now.toISOString())
-    .order('send_at')
-    .limit(25)
+  // One post by id ("Send now") skips the schedule; the cron takes everything that is due.
+  query = onlyId ? query.eq('id', onlyId) : query.lte('send_at', now.toISOString())
+  const { data, error } = await query.order('send_at').limit(25)
   if (error) return { error: error.message, sent: 0, skipped: 0, failed: 0, waiting: 0 }
 
   const out = { sent: 0, skipped: 0, failed: 0, waiting: 0 }
