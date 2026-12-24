@@ -6,10 +6,10 @@ export const GM = {
   name: 'John Rodrigues',
   profileUrl: 'https://startplaying.games/gm/johnrodrigues',
   rating: 5.0,
-  reviews: 11,
-  gamesRun: 29,
+  reviews: 12,
+  gamesRun: 45,
   // When the numbers above were last checked on StartPlaying.
-  statsCheckedOn: 'October 2026',
+  statsCheckedOn: 'December 2026',
   platforms: ['Discord', 'Foundry VTT', 'D&D Beyond'],
   languages: ['English', 'Português', 'Español'],
 }
